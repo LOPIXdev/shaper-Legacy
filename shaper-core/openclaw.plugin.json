@@ -1,0 +1,32 @@
+{
+  "id": "shaper-core",
+  "name": "SHAPER Core",
+  "description": "No-op Phase 2A local plugin skeleton for deterministic SHAPER command handling.",
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "workspaceDir",
+      "agentId",
+      "telegramAccountId",
+      "timezone"
+    ],
+    "properties": {
+      "workspaceDir": {
+        "type": "string"
+      },
+      "agentId": {
+        "type": "string"
+      },
+      "telegramAccountId": {
+        "type": "string"
+      },
+      "timezone": {
+        "type": "string"
+      }
+    }
+  }
+}
