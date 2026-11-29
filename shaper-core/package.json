@@ -5,7 +5,7 @@
   "type": "module",
   "openclaw": {
     "extensions": [
-      "./index.js"
+      "./openclaw-entry.js"
     ],
     "compat": {
       "pluginApi": ">=2026.5.2",

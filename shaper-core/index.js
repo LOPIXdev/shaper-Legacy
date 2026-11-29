@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 
 const CIGARETTE_COMMANDS = new Set(["s", "S", "sigara"]);
 const REPORT_COMMAND = "rapor";
@@ -111,7 +110,7 @@ function roundToOneDecimal(value) {
   return Math.round(Number(value) * 10) / 10;
 }
 
-function normalizeTurkishAscii(value) {
+export function normalizeTurkishAscii(value) {
   return asText(value)
     .normalize("NFD")
     .toLocaleLowerCase("tr-TR")
@@ -371,18 +370,12 @@ function buildWeightReply(weightState, weightKg) {
 }
 
 function parseWeightNumber(text) {
-  const match = asText(text).match(/(\d{2,3}(?:[.,]\d+)?)/);
-
-  if (!match) {
+  const matches = asText(text).match(/[+-]?\d+(?:[.,]\d+)*/g) ?? [];
+  const [token] = matches;
+  if (matches.length !== 1 || !/^\d{2,3}(?:[.,]\d+)?$/.test(token)) {
     return null;
   }
-
-  const parsed = Number(match[1].replace(",", "."));
-  if (!Number.isFinite(parsed)) {
-    return null;
-  }
-
-  return roundWeightKg(parsed);
+  return roundWeightKg(Number(token.replace(",", ".")));
 }
 
 function analyzeWeightInput(text) {
@@ -621,7 +614,8 @@ async function loadNutritionReference(config, api) {
     return buildEmptyNutritionReference();
   }
 
-  const filePath = path.join(workspaceDir, NUTRITION_REFERENCE_RELATIVE_PATH);
+  const filePath = config.nutritionReferencePath ??
+    path.join(workspaceDir, NUTRITION_REFERENCE_RELATIVE_PATH);
 
   if (
     nutritionReferenceCache.data &&
@@ -631,13 +625,12 @@ async function loadNutritionReference(config, api) {
   }
 
   try {
-    if (!(await pathExists(filePath))) {
+    const rawReference = await readJsonIfExists(fs, filePath);
+    if (!rawReference) {
       const emptyReference = buildEmptyNutritionReference();
       nutritionReferenceCache = { filePath, data: emptyReference };
       return emptyReference;
     }
-
-    const rawReference = JSON.parse(await fs.readFile(filePath, "utf8"));
     const normalizedReference = {
       version: asNonEmptyString(rawReference?.version) || "0.1",
       unit: asNonEmptyString(rawReference?.unit) || "kcal",
@@ -935,6 +928,7 @@ function buildReferenceOnlyNutritionEstimate(text, reference) {
     items: [
       {
         ...item,
+        quantityText: `${quantityValue} ${referenceEstimate.matchedUnitLabel}`,
         quantityUnit: referenceEstimate.quantityUnit,
         assumedTotalGrams: referenceEstimate.assumedTotalGrams,
         caloriesPer100g: referenceEstimate.caloriesPer100g,
@@ -949,6 +943,13 @@ function buildReferenceOnlyNutritionEstimate(text, reference) {
     confidence: referenceEstimate.confidence,
     answerNote: asNonEmptyString(referenceMatch.noteTr).slice(0, 160) || "",
   };
+}
+
+function hasExplicitReferenceQuantity(text) {
+  const normalized = normalizeTurkishAscii(text);
+  const numbers = normalized.match(/[+-]?\d+(?:[.,]\d+)*/g) ?? [];
+  return numbers.length === 1 && /^\d+(?:[.,]\d+)?$/.test(numbers[0]) &&
+    inferQuantityUnitFromText(normalized) !== "unknown";
 }
 
 function applyCalorieSanityChecks(parsedMeal, sourceText) {
@@ -1335,10 +1336,6 @@ function validateMealParse(parsed, sourceText) {
   };
 }
 
-function currentIsoTimestamp() {
-  return new Date().toISOString();
-}
-
 function currentDateInTimezone(timezone, date = new Date()) {
   const formatter = new Intl.DateTimeFormat("en-CA", {
     timeZone: timezone,
@@ -1381,7 +1378,11 @@ function trackingDateInTimezone(
 }
 
 function isIsoDateString(value) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(asText(value));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(asText(value))) {
+    return false;
+  }
+  const date = new Date(value + "T00:00:00Z");
+  return Number.isFinite(date.getTime()) && utcDateToIsoDate(date) === value;
 }
 
 function isoDateToUtcDate(isoDate) {
@@ -1458,66 +1459,66 @@ function buildDailySnapshot(today, updatedAt) {
   };
 }
 
-async function pathExists(filePath) {
-  try {
-    await fs.access(filePath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function ensureDataDirs(dataRoot) {
-  await fs.mkdir(dataRoot, { recursive: true });
-  await fs.mkdir(path.join(dataRoot, "daily"), { recursive: true });
-  await fs.mkdir(path.join(dataRoot, "events"), { recursive: true });
-}
-
-async function readJson(filePath) {
-  const raw = await fs.readFile(filePath, "utf8");
-  return JSON.parse(raw);
-}
-
-async function readJsonIfExists(filePath) {
-  if (!(await pathExists(filePath))) {
-    return null;
-  }
-
-  return readJson(filePath);
-}
-
-async function writeJsonAtomic(filePath, value) {
+export async function replaceFileAtomic(filePath, payload) {
   const dirPath = path.dirname(filePath);
-  const tempPath = path.join(
-    dirPath,
-    `.${path.basename(filePath)}.${process.pid}.${randomUUID()}.tmp`,
-  );
-  const payload = `${JSON.stringify(value, null, 2)}\n`;
+  await fs.mkdir(dirPath, { recursive: true });
+  const tempPath = path.join(dirPath, "." + path.basename(filePath) + "." + randomUUID() + ".tmp");
 
-  await fs.writeFile(tempPath, payload, "utf8");
-  await fs.rename(tempPath, filePath);
+  try {
+    await fs.writeFile(tempPath, payload, { encoding: "utf8", flush: true });
+    await fs.rename(tempPath, filePath);
+  } finally {
+    await fs.rm(tempPath, { force: true });
+  }
 }
 
-async function appendJsonLine(filePath, value) {
-  await fs.appendFile(filePath, `${JSON.stringify(value)}\n`, "utf8");
+const directFiles = {
+  readFile: fs.readFile,
+  readdir: fs.readdir,
+  writeFile: replaceFileAtomic,
+  async appendFile(filePath, payload) {
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.appendFile(filePath, payload, "utf8");
+  },
+};
+
+async function readJsonIfExists(files, filePath) {
+  try {
+    return JSON.parse(await files.readFile(filePath, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
 }
 
-async function readJsonLinesIfExists(filePath) {
-  if (!(await pathExists(filePath))) {
-    return [];
+async function writeJsonAtomic(files, filePath, value) {
+  await files.writeFile(filePath, JSON.stringify(value, null, 2) + "\n");
+}
+
+async function appendJsonLine(files, filePath, value) {
+  await files.appendFile(filePath, JSON.stringify(value) + "\n");
+}
+
+async function readJsonLinesIfExists(files, filePath) {
+  let raw;
+  try {
+    raw = await files.readFile(filePath, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return [];
+    }
+    throw error;
   }
 
-  const raw = await fs.readFile(filePath, "utf8");
-  return raw
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => JSON.parse(line));
+  return raw.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => JSON.parse(line));
 }
 
-async function ensureProfile(profilePath, nowIso) {
-  if (await pathExists(profilePath)) {
-    return readJson(profilePath);
+async function ensureProfile(files, profilePath, nowIso) {
+  const existing = await readJsonIfExists(files, profilePath);
+  if (existing) {
+    return existing;
   }
 
   const profile = {
@@ -1528,36 +1529,18 @@ async function ensureProfile(profilePath, nowIso) {
     },
   };
 
-  await writeJsonAtomic(profilePath, profile);
+  await writeJsonAtomic(files, profilePath, profile);
   return profile;
 }
 
-async function ensureToday(todayPath, timezone, nowIso) {
-  if (await pathExists(todayPath)) {
-    return readJson(todayPath);
+function activeTrackingDate(today, currentDate) {
+  if (!today) {
+    return null;
   }
-
-  const today = buildTodayState(trackingDateInTimezone(timezone), nowIso);
-  await writeJsonAtomic(todayPath, today);
-  return today;
-}
-
-async function rolloverTodayIfNeeded(today, paths, timezone, nowIso) {
-  const currentDate = trackingDateInTimezone(timezone);
-
-  if (asText(today?.date) === currentDate) {
-    return today;
+  if (!isIsoDateString(today.date) || today.date > currentDate) {
+    throw new Error("Stored tracking day is invalid or ahead of the clock");
   }
-
-  if (asText(today?.date)) {
-    const snapshotPath = path.join(paths.dailyDir, `${today.date}.json`);
-    const snapshot = buildDailySnapshot(today, nowIso);
-    await writeJsonAtomic(snapshotPath, snapshot);
-  }
-
-  const freshToday = buildTodayState(currentDate, nowIso);
-  await writeJsonAtomic(paths.todayPath, freshToday);
-  return freshToday;
+  return today.date;
 }
 
 function buildDataPaths(workspaceDir) {
@@ -1575,63 +1558,44 @@ function buildDataPaths(workspaceDir) {
   };
 }
 
-async function ensureCurrentState(config, nowIso) {
+async function ensureCurrentState(config) {
+  const { files, nowIso, trackingDate } = config;
   const paths = buildDataPaths(config.workspaceDir);
+  const existing = await readJsonIfExists(files, paths.todayPath);
+  const activeDate = activeTrackingDate(existing, trackingDate);
+  const profile = await ensureProfile(files, paths.profilePath, nowIso);
 
-  await ensureDataDirs(paths.dataRoot);
+  if (activeDate === trackingDate) {
+    return { paths, profile, today: existing };
+  }
 
-  const profile = await ensureProfile(paths.profilePath, nowIso);
-  let today = await ensureToday(paths.todayPath, config.timezone, nowIso);
-  today = await rolloverTodayIfNeeded(today, paths, config.timezone, nowIso);
+  if (activeDate) {
+    const weight = await readJsonIfExists(files, paths.weightPath);
+    await archiveTrackingDay(config, paths, profile, weight, activeDate, existing);
+  }
 
+  const today = buildTodayState(trackingDate, nowIso);
+  await writeJsonAtomic(files, paths.todayPath, today);
   return { paths, profile, today };
 }
 
-async function loadReportState(config) {
-  const nowIso = currentIsoTimestamp();
-  const paths = buildDataPaths(config.workspaceDir);
-  const currentDate = trackingDateInTimezone(config.timezone);
-  const hasProfile = await pathExists(paths.profilePath);
-  const hasToday = await pathExists(paths.todayPath);
-
-  if (!hasProfile || !hasToday) {
-    return ensureCurrentState(config, nowIso);
-  }
-
-  const profile = await readJson(paths.profilePath);
-  const today = await readJson(paths.todayPath);
-
-  if (asText(today?.date) !== currentDate) {
-    return ensureCurrentState(config, nowIso);
-  }
-
-  return { paths, profile, today };
-}
-
-async function ensureWeightState(config, nowIso) {
-  const paths = buildDataPaths(config.workspaceDir);
-
-  await ensureDataDirs(paths.dataRoot);
-
-  const profile = await ensureProfile(paths.profilePath, nowIso);
-  const startWeightKg = safeNumber(profile?.body?.currentWeightKg, PROFILE_DEFAULTS.body.currentWeightKg);
-  const targetWeightKg = safeNumber(profile?.body?.targetWeightKg, PROFILE_DEFAULTS.body.targetWeightKg);
-
-  if (await pathExists(paths.weightPath)) {
-    const weight = await readJson(paths.weightPath);
-    return { paths, profile, weight };
+async function ensureWeightState(config) {
+  const { files, nowIso } = config;
+  const { paths, profile } = await ensureCurrentState(config);
+  const existing = await readJsonIfExists(files, paths.weightPath);
+  if (existing) {
+    return { paths, weight: existing };
   }
 
   const weight = {
     unit: "kg",
-    startWeightKg,
-    targetWeightKg,
+    startWeightKg: safeNumber(profile?.body?.currentWeightKg, PROFILE_DEFAULTS.body.currentWeightKg),
+    targetWeightKg: safeNumber(profile?.body?.targetWeightKg, PROFILE_DEFAULTS.body.targetWeightKg),
     entries: [],
     updatedAt: nowIso,
   };
 
-  await writeJsonAtomic(paths.weightPath, weight);
-  return { paths, profile, weight };
+  return { paths, weight };
 }
 
 function normalizeAssistantReportText(value) {
@@ -1789,21 +1753,28 @@ function normalizeDailySummaryRecord(rawRecord, fallbackDate) {
   };
 }
 
-async function readDailySummaries(dailyDir) {
-  if (!(await pathExists(dailyDir))) {
-    return [];
+async function listSnapshotDates(files, dailyDir) {
+  try {
+    const names = await files.readdir(dailyDir);
+    return names
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => name.slice(0, -5))
+      .filter(isIsoDateString)
+      .sort();
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return [];
+    }
+    throw error;
   }
+}
 
-  const fileNames = (await fs.readdir(dailyDir))
-    .filter((fileName) => fileName.endsWith(".json"))
-    .sort();
-  const records = await Promise.all(
-    fileNames.map(async (fileName) => {
-      const daily = await readJson(path.join(dailyDir, fileName));
-      return normalizeDailySummaryRecord(daily, fileName.slice(0, -5));
-    }),
-  );
-
+async function readDailySummaries(files, dailyDir) {
+  const dates = await listSnapshotDates(files, dailyDir);
+  const records = await Promise.all(dates.map(async (date) => {
+    const daily = await readJsonIfExists(files, path.join(dailyDir, date + ".json"));
+    return normalizeDailySummaryRecord(daily, date);
+  }));
   return records.filter(Boolean);
 }
 
@@ -1971,7 +1942,7 @@ function buildBridgeStatus(actualValue, targetValue, overLabel, underLabel) {
   return actualValue > targetValue ? overLabel : underLabel;
 }
 
-function buildDailyBridgeMarkdown({ closingDate, nextTrackingDate, closedAt, timezone, profile, snapshot, weight }) {
+function buildDailyBridgeMarkdown({ closingDate, nextTrackingDate, closedAt, timezone, profile, snapshot, weight, workspaceName }) {
   const cigarettes = safeNumber(snapshot?.summary?.cigarettes, 0);
   const cigaretteLimit = safeNumber(profile?.targets?.dailyCigaretteLimit, PROFILE_DEFAULTS.targets.dailyCigaretteLimit);
   const caloriesIn = safeNumber(snapshot?.summary?.caloriesIn, 0);
@@ -2024,9 +1995,9 @@ function buildDailyBridgeMarkdown({ closingDate, nextTrackingDate, closedAt, tim
     `- weight_status: ${weightEntry ? "logged" : "not_logged"}`,
     "",
     "## Canonical Files",
-    `- daily_snapshot: workspace-shaper/data/daily/${closingDate}.json`,
-    `- events: workspace-shaper/data/events/${closingDate}.jsonl`,
-    "- today: workspace-shaper/data/today.json",
+    `- daily_snapshot: ${workspaceName}/data/daily/${closingDate}.json`,
+    `- events: ${workspaceName}/data/events/${closingDate}.jsonl`,
+    `- today: ${workspaceName}/data/today.json`,
     "",
     "Not:",
     "- Bu bridge canonical data degildir.",
@@ -2054,147 +2025,93 @@ function snapshotsEquivalent(leftSnapshot, rightSnapshot) {
     });
 }
 
-async function writeDailyBridge(paths, payload) {
-  await fs.mkdir(paths.bridgeDir, { recursive: true });
-  const bridgeText = buildDailyBridgeMarkdown(payload);
-  await fs.writeFile(paths.bridgePath, bridgeText, "utf8");
-}
+async function archiveTrackingDay(config, paths, profile, weight, closingDate, today) {
+  const { files, nowIso, trackingDate, timezone } = config;
+  const snapshotPath = path.join(paths.dailyDir, closingDate + ".json");
+  const existing = await readJsonIfExists(files, snapshotPath);
+  const proposed = today ? buildDailySnapshot(today, nowIso) : null;
 
-async function hasDayClosedEvent(eventPath, closingDate) {
-  const entries = await readJsonLinesIfExists(eventPath);
-  return entries.some(
-    (entry) =>
-      asText(entry?.type) === "day_closed" &&
-      asText(entry?.closingDate) === closingDate,
-  );
-}
-
-async function closeTrackingDayCommand(config) {
-  const now = new Date();
-  const nowIso = now.toISOString();
-  const trackingDate = trackingDateInTimezone(
-    config.timezone,
-    now,
-    TRACKING_DAY_BOUNDARY_HOUR,
-  );
-  const defaultClosingDate = addDaysToIsoDate(trackingDate, -1);
-  const paths = buildDataPaths(config.workspaceDir);
-
-  await ensureDataDirs(paths.dataRoot);
-
-  const profile = mergeProfileDefaults(await ensureProfile(paths.profilePath, nowIso));
-  const today = await readJsonIfExists(paths.todayPath);
-  const weight = await readJsonIfExists(paths.weightPath);
-  const todayDate = asText(today?.date).trim();
-
-  if (today && todayDate && !isIsoDateString(todayDate)) {
-    return {
-      handled: true,
-      text: "SHAPER gunu kapatilamadi: veri durumu belirsiz. Manuel kontrol gerekli.",
-    };
+  if (existing && (existing.closed !== true || existing.date !== closingDate ||
+      (proposed && !snapshotsEquivalent(existing, proposed)))) {
+    throw new Error("Stored day snapshot conflicts with active state");
   }
 
-  if (todayDate && todayDate > trackingDate) {
-    return {
-      handled: true,
-      text: "SHAPER gunu kapatilamadi: veri durumu belirsiz. Manuel kontrol gerekli.",
-    };
+  const snapshot = existing ?? proposed;
+  if (!snapshot) {
+    throw new Error("No tracking day to archive");
   }
 
-  let closingDate = defaultClosingDate;
-
-  if (todayDate && todayDate < trackingDate) {
-    closingDate = todayDate;
-  }
-
-  const snapshotPath = path.join(paths.dailyDir, `${closingDate}.json`);
-  const snapshotExists = await pathExists(snapshotPath);
-  const existingSnapshot = snapshotExists ? await readJson(snapshotPath) : null;
-  const snapshotAlreadyClosed = existingSnapshot?.closed === true;
-  const eventPath = path.join(paths.eventsDir, `${closingDate}.jsonl`);
-  const dayClosedAlreadyAppended = await hasDayClosedEvent(eventPath, closingDate);
-  const nextTrackingDate = trackingDate;
-  const todayMatchesClosingDate = todayDate === closingDate;
-  const todayAlreadyNextTrackingDate = todayDate === nextTrackingDate;
-
-  let snapshot = existingSnapshot;
-
-  if (!snapshotAlreadyClosed) {
-    if (!todayMatchesClosingDate || !today) {
-      return {
-        handled: true,
-        text: "SHAPER gunu kapatilamadi: veri durumu belirsiz. Manuel kontrol gerekli.",
-      };
-    }
-
-    snapshot = buildDailySnapshot(today, nowIso);
-    await writeJsonAtomic(snapshotPath, snapshot);
-  }
-
-  if (!dayClosedAlreadyAppended) {
-    await appendJsonLine(eventPath, {
-      ts: nowIso,
-      type: "day_closed",
-      closingDate,
-      nextTrackingDate,
-      boundaryHour: TRACKING_DAY_BOUNDARY_HOUR,
-    });
-  }
-
-  await writeDailyBridge(paths, {
+  const eventPath = path.join(paths.eventsDir, closingDate + ".jsonl");
+  const events = await readJsonLinesIfExists(files, eventPath);
+  const priorClose = events.find((event) => event.type === "day_closed" && event.closingDate === closingDate);
+  const close = priorClose ?? {
+    ts: nowIso,
+    type: "day_closed",
     closingDate,
-    nextTrackingDate,
-    closedAt: nowIso,
-    timezone: config.timezone,
+    nextTrackingDate: trackingDate,
+    boundaryHour: TRACKING_DAY_BOUNDARY_HOUR,
+  };
+
+  if (!existing) {
+    await writeJsonAtomic(files, snapshotPath, snapshot);
+  }
+  if (!priorClose) {
+    await appendJsonLine(files, eventPath, close);
+  }
+
+  const bridge = buildDailyBridgeMarkdown({
+    closingDate,
+    nextTrackingDate: close.nextTrackingDate ?? trackingDate,
+    closedAt: close.ts,
+    timezone,
     profile,
     snapshot,
     weight,
+    workspaceName: config.bridgeWorkspaceName ?? "workspace-shaper",
   });
+  await files.writeFile(paths.bridgePath, bridge);
+  return Boolean(priorClose);
+}
 
-  if (!todayAlreadyNextTrackingDate) {
-    if (
-      snapshotAlreadyClosed &&
-      today &&
-      todayMatchesClosingDate &&
-      !snapshotsEquivalent(existingSnapshot, buildDailySnapshot(today, nowIso))
-    ) {
-      return {
-        handled: true,
-        text: "SHAPER gunu kapatilamadi: veri durumu belirsiz. Manuel kontrol gerekli.",
-      };
-    }
+async function closeTrackingDayCommand(config) {
+  const { files, nowIso, trackingDate } = config;
+  const paths = buildDataPaths(config.workspaceDir);
+  const today = await readJsonIfExists(files, paths.todayPath);
+  const activeDate = activeTrackingDate(today, trackingDate);
+  const staleToday = activeDate && activeDate < trackingDate ? today : null;
 
-    if (today && todayDate && todayDate !== closingDate) {
-      return {
-        handled: true,
-        text: "SHAPER gunu kapatilamadi: veri durumu belirsiz. Manuel kontrol gerekli.",
-      };
-    }
-
-    const freshToday = buildTodayState(nextTrackingDate, nowIso);
-    await writeJsonAtomic(paths.todayPath, freshToday);
-  }
-
-  if (snapshotAlreadyClosed) {
+  // Close an older active day, or repeat the most recent archived day. Never invent missing dates.
+  const closingDate = staleToday?.date ?? (await listSnapshotDates(files, paths.dailyDir))
+    .findLast((date) => date < trackingDate);
+  if (!closingDate) {
     return {
       handled: true,
-      text: `SHAPER gunu zaten kapali: ${closingDate}. Bridge guncel.`,
+      text: "SHAPER gunu kapatilamadi: kapanacak onceki tracking gunu yok.",
     };
+  }
+
+  const profile = mergeProfileDefaults(await readJsonIfExists(files, paths.profilePath));
+  const weight = await readJsonIfExists(files, paths.weightPath);
+  const alreadyClosed = await archiveTrackingDay(config, paths, profile, weight, closingDate, staleToday);
+
+  if (activeDate !== trackingDate) {
+    await writeJsonAtomic(files, paths.todayPath, buildTodayState(trackingDate, nowIso));
   }
 
   return {
     handled: true,
-    text: `SHAPER gunu kapandi: ${closingDate}. Bridge guncellendi.`,
+    text: alreadyClosed
+      ? "SHAPER gunu zaten kapali: " + closingDate + ". Bridge guncel."
+      : "SHAPER gunu kapandi: " + closingDate + ". Bridge guncellendi.",
   };
 }
 
 async function loadDetailedReportSummary(config) {
-  const paths = buildDataPaths(config.workspaceDir);
-  const currentDate = trackingDateInTimezone(config.timezone);
-  const profile = mergeProfileDefaults(await readJsonIfExists(paths.profilePath));
-  const today = await readJsonIfExists(paths.todayPath);
-  const weight = await readJsonIfExists(paths.weightPath);
-  const dailyRecords = await readDailySummaries(paths.dailyDir);
+  const { files, trackingDate: currentDate } = config;
+  const { paths, profile: storedProfile, today } = await ensureCurrentState(config);
+  const profile = mergeProfileDefaults(storedProfile);
+  const weight = await readJsonIfExists(files, paths.weightPath);
+  const dailyRecords = await readDailySummaries(files, paths.dailyDir);
   const { dayMap, todaySummary, todayDataDateMismatch } = buildDetailedDayMap(
     today,
     currentDate,
@@ -2539,9 +2456,9 @@ async function runNutritionQuestionAnswer(api, config, text, context) {
 }
 
 async function commitMeal(config, text, meal) {
-  const nowIso = currentIsoTimestamp();
-  const { paths, today: currentToday } = await ensureCurrentState(config, nowIso);
-  const mealId = `meal-${nowIso.replace(/\D/g, "")}`;
+  const { files, nowIso } = config;
+  const { paths, today: currentToday } = await ensureCurrentState(config);
+  const mealId = `meal-${nowIso.replace(/\D/g, "")}-${config.requestId}`;
   const mealRecord = {
     id: mealId,
     ts: nowIso,
@@ -2560,10 +2477,10 @@ async function commitMeal(config, text, meal) {
     updatedAt: nowIso,
   };
 
-  await writeJsonAtomic(paths.todayPath, today);
+  await writeJsonAtomic(files, paths.todayPath, today);
 
   const eventPath = path.join(paths.eventsDir, `${today.date}.jsonl`);
-  await appendJsonLine(eventPath, {
+  await appendJsonLine(files, eventPath, {
     ts: nowIso,
     type: "meal_logged",
     mealId,
@@ -2576,7 +2493,9 @@ async function commitMeal(config, text, meal) {
 }
 
 async function handleMealCandidate(api, config, text) {
-  const parsed = await runIsolatedMealParse(api, config, text);
+  const parsed = config.model
+    ? await config.model.parseMeal(text)
+    : await runIsolatedMealParse(api, config, text);
   const mealResult = validateMealParse(parsed, text);
 
   if (!mealResult || mealResult.status === "not_meal") {
@@ -2605,13 +2524,14 @@ async function handleMealCandidate(api, config, text) {
 }
 
 async function handleNutritionQuestion(api, config, text) {
-  const nowIso = currentIsoTimestamp();
-  const { today } = await ensureCurrentState(config, nowIso);
+  const { today } = await ensureCurrentState(config);
   const recentMeals = buildRecentMealContext(today);
   const fallbackText = buildDeterministicNutritionFallback(text, recentMeals);
   const nutritionReference = await loadNutritionReference(config, api);
 
-  const directReferenceEstimate = buildReferenceOnlyNutritionEstimate(text, nutritionReference);
+  const directReferenceEstimate = !config.model || hasExplicitReferenceQuantity(text)
+    ? buildReferenceOnlyNutritionEstimate(text, nutritionReference)
+    : null;
   if (directReferenceEstimate) {
     return {
       handled: true,
@@ -2620,7 +2540,9 @@ async function handleNutritionQuestion(api, config, text) {
   }
 
   try {
-    const rawEstimate = await runNutritionQuestionAnswer(api, config, text, recentMeals);
+    const rawEstimate = config.model
+      ? await config.model.estimateNutrition(text, recentMeals)
+      : await runNutritionQuestionAnswer(api, config, text, recentMeals);
     const estimate = parseNutritionEstimateResult(rawEstimate);
 
     if (estimate) {
@@ -2645,20 +2567,29 @@ async function handleNutritionQuestion(api, config, text) {
 }
 
 async function buildSmartReportReply(api, config) {
-  const { profile, today } = await loadReportState(config);
+  const { profile, today } = await ensureCurrentState(config);
   const fallbackText = buildFallbackReportSummary(profile, today);
-  const reportData = buildReportData(profile, today);
-  const llmText = await runSmartReport(api, config, reportData);
+  if (config.model) {
+    return fallbackText;
+  }
 
-  return isUsableReportText(llmText) ? normalizeAssistantReportText(llmText) : fallbackText;
+  try {
+    const llmText = await runSmartReport(api, config, buildReportData(profile, today));
+    return isUsableReportText(llmText) ? normalizeAssistantReportText(llmText) : fallbackText;
+  } catch {
+    api.logger?.warn?.("shaper-core: report model failed");
+    return fallbackText;
+  }
 }
 
 async function buildDetailedReportReply(api, config) {
   const summary = await loadDetailedReportSummary(config);
+  if (config.model) {
+    return buildFallbackDetailedReportSummary(summary);
+  }
 
   try {
     const llmText = await runDetailedSmartReport(api, config, summary);
-
     if (isUsableReportText(llmText)) {
       return normalizeAssistantReportText(llmText);
     }
@@ -2670,8 +2601,7 @@ async function buildDetailedReportReply(api, config) {
 }
 
 async function logWeightCommand(config, text) {
-  const nowIso = currentIsoTimestamp();
-  const todayDate = trackingDateInTimezone(config.timezone);
+  const { files, nowIso, trackingDate: todayDate } = config;
   const parsed = analyzeWeightInput(text);
 
   if (!parsed.handled) {
@@ -2685,7 +2615,7 @@ async function logWeightCommand(config, text) {
     };
   }
 
-  const { paths, weight: currentWeight } = await ensureWeightState(config, nowIso);
+  const { paths, weight: currentWeight } = await ensureWeightState(config);
   const entries = Array.isArray(currentWeight?.entries) ? [...currentWeight.entries] : [];
   const nextEntry = {
     date: todayDate,
@@ -2711,10 +2641,10 @@ async function logWeightCommand(config, text) {
     updatedAt: nowIso,
   };
 
-  await writeJsonAtomic(paths.weightPath, weight);
+  await writeJsonAtomic(files, paths.weightPath, weight);
 
   const eventPath = path.join(paths.eventsDir, `${todayDate}.jsonl`);
-  await appendJsonLine(eventPath, {
+  await appendJsonLine(files, eventPath, {
     ts: nowIso,
     type: "weight_logged",
     weightKg: parsed.weightKg,
@@ -2727,21 +2657,18 @@ async function logWeightCommand(config, text) {
 }
 
 async function logCigaretteCommand(config) {
-  const nowIso = currentIsoTimestamp();
-  const { paths, profile, today: currentToday } = await ensureCurrentState(
-    config,
-    nowIso,
-  );
+  const { files, nowIso } = config;
+  const { paths, profile, today: currentToday } = await ensureCurrentState(config);
   const today = {
     ...currentToday,
     cigarettes: safeNumber(currentToday?.cigarettes, 0) + 1,
     updatedAt: nowIso,
   };
 
-  await writeJsonAtomic(paths.todayPath, today);
+  await writeJsonAtomic(files, paths.todayPath, today);
 
   const eventPath = path.join(paths.eventsDir, `${today.date}.jsonl`);
-  await appendJsonLine(eventPath, {
+  await appendJsonLine(files, eventPath, {
     ts: nowIso,
     type: "cigarette_logged",
     countAfter: today.cigarettes,
@@ -2751,14 +2678,58 @@ async function logCigaretteCommand(config) {
   return `Bugun ${today.cigarettes}. Limit: ${dailyLimit}. Devam.`;
 }
 
-export default definePluginEntry({
+function isCloseCommand(text, normalizedText) {
+  return text === CLOSE_DAY_COMMAND || CLOSE_DAY_NORMALIZED_COMMANDS.has(normalizedText);
+}
+
+export async function dispatchShaper(api, options, input) {
+  const text = asText(input).trim();
+  const normalizedText = normalizeTurkishAscii(text).replace(/\s+/g, " ").trim();
+  const now = options.now ?? new Date();
+  const config = {
+    ...options,
+    nowIso: now.toISOString(),
+    trackingDate: trackingDateInTimezone(options.timezone, now),
+    files: options.files ?? directFiles,
+    requestId: options.requestId ?? randomUUID(),
+  };
+
+  if (isCloseCommand(text, normalizedText)) {
+    return closeTrackingDayCommand(config);
+  }
+  if (CIGARETTE_COMMANDS.has(text)) {
+    return { handled: true, text: await logCigaretteCommand(config) };
+  }
+
+  const weight = await logWeightCommand(config, text);
+  if (weight.handled) {
+    return weight;
+  }
+  if (normalizedText === REPORT_COMMAND) {
+    return { handled: true, text: await buildSmartReportReply(api, config) };
+  }
+
+  // The watch button is labeled D-RAPOR and sends the original drapor command.
+  const detailedCommand = normalizedText === "d-rapor" ? "drapor" : normalizedText;
+  if (DETAILED_REPORT_COMMANDS.has(detailedCommand)) {
+    return { handled: true, text: await buildDetailedReportReply(api, config) };
+  }
+  if (isNutritionQuestionText(text)) {
+    return handleNutritionQuestion(api, config, text);
+  }
+  if (isMealCandidateText(text)) {
+    return handleMealCandidate(api, config, text);
+  }
+  return { handled: false };
+}
+
+export const shaperPlugin = {
   id: "shaper-core",
   name: "SHAPER Core",
   description: "Deterministic cigarette commands and smart meal logging for SHAPER.",
   register(api) {
     api.on("before_dispatch", async (event, ctx) => {
       const config = resolvePluginConfig(api);
-
       if (!config) {
         api.logger?.warn?.("shaper-core: missing required plugin config");
         return { handled: false };
@@ -2766,143 +2737,27 @@ export default definePluginEntry({
 
       const channel = asText(ctx?.channelId ?? event?.channel).trim();
       const accountId = asText(ctx?.accountId ?? event?.accountId).trim();
-
-      if (channel !== "telegram") {
+      if (channel !== "telegram" || accountId !== config.telegramAccountId || event?.isGroup === true) {
         return { handled: false };
       }
 
-      if (!accountId || accountId !== config.telegramAccountId) {
-        return { handled: false };
-      }
-
-      if (event?.isGroup === true) {
-        return { handled: false };
-      }
-
-      const rawText = event?.bodyForAgent ?? event?.body ?? event?.content;
-      const text = asText(rawText).trim();
-      const normalizedText = normalizeTurkishAscii(text).replace(/\s+/g, " ").trim();
-
-      if (
-        text === CLOSE_DAY_COMMAND ||
-        CLOSE_DAY_NORMALIZED_COMMANDS.has(normalizedText)
-      ) {
-        try {
-          return await closeTrackingDayCommand(config);
-        } catch {
-          api.logger?.warn?.("shaper-core: close day command failed");
+      const text = asText(event?.bodyForAgent ?? event?.body ?? event?.content).trim();
+      try {
+        return await dispatchShaper(api, config, text);
+      } catch {
+        api.logger?.warn?.("shaper-core: dispatch failed");
+        const normalizedText = normalizeTurkishAscii(text).replace(/\s+/g, " ").trim();
+        if (isCloseCommand(text, normalizedText)) {
           return {
             handled: true,
             text: "SHAPER gunu kapatilamadi: veri durumu belirsiz. Manuel kontrol gerekli.",
           };
         }
-      }
-
-      if (CIGARETTE_COMMANDS.has(text)) {
-        try {
-          const replyText = await logCigaretteCommand(config);
-          return {
-            handled: true,
-            text: replyText,
-          };
-        } catch {
-          api.logger?.warn?.("shaper-core: cigarette command failed");
-          return {
-            handled: true,
-            text: WRITE_ERROR_TEXT,
-          };
-        }
-      }
-
-      try {
-        const weightResult = await logWeightCommand(config, text);
-
-        if (weightResult.handled) {
-          return weightResult;
-        }
-      } catch {
-        api.logger?.warn?.("shaper-core: weight command failed");
         return {
           handled: true,
-          text: WRITE_ERROR_TEXT,
-        };
-      }
-
-      if (text === REPORT_COMMAND) {
-        try {
-          const replyText = await buildSmartReportReply(api, config);
-          return {
-            handled: true,
-            text: replyText,
-          };
-        } catch {
-          api.logger?.warn?.("shaper-core: report command failed");
-
-          try {
-            const { profile, today } = await loadReportState(config);
-            return {
-              handled: true,
-              text: buildFallbackReportSummary(profile, today),
-            };
-          } catch {
-            api.logger?.warn?.(
-              "shaper-core: report fallback failed",
-            );
-            return {
-              handled: true,
-              text: WRITE_ERROR_TEXT,
-            };
-          }
-        }
-      }
-
-      if (DETAILED_REPORT_COMMANDS.has(normalizedText)) {
-        try {
-          const replyText = await buildDetailedReportReply(api, config);
-          return {
-            handled: true,
-            text: replyText,
-          };
-        } catch {
-          api.logger?.warn?.("shaper-core: detailed report command failed");
-          return {
-            handled: true,
-            text: WRITE_ERROR_TEXT,
-          };
-        }
-      }
-
-      if (isNutritionQuestionText(text)) {
-        try {
-          return await handleNutritionQuestion(api, config, text);
-        } catch {
-          api.logger?.warn?.("shaper-core: nutrition question flow failed");
-          return {
-            handled: true,
-            text: buildDeterministicNutritionFallback(text, []),
-          };
-        }
-      }
-
-      if (!isMealCandidateText(text)) {
-        return { handled: false };
-      }
-
-      try {
-        const mealResult = await handleMealCandidate(api, config, text);
-
-        if (!mealResult.handled) {
-          return { handled: false };
-        }
-
-        return mealResult;
-      } catch {
-        api.logger?.warn?.("shaper-core: meal handling failed");
-        return {
-          handled: true,
-          text: WRITE_ERROR_TEXT,
+          text: isNutritionQuestionText(text) ? buildDeterministicNutritionFallback(text, []) : WRITE_ERROR_TEXT,
         };
       }
     });
   },
-});
+};

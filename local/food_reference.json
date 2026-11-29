@@ -1,0 +1,17 @@
+{
+  "version": "1-synthetic",
+  "unit": "kcal",
+  "items": [
+    {
+      "key": "ornek_corbasi",
+      "displayNameTr": "ornek corbasi",
+      "kcalPer100g": 96,
+      "units": {
+        "porsiyon": { "labelTr": "porsiyon", "grams": 150 }
+      },
+      "defaultUnit": "porsiyon",
+      "confidence": "medium",
+      "noteTr": "Kurgusal yiyecek ve porsiyon degerleri."
+    }
+  ]
+}

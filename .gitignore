@@ -1,0 +1,13 @@
+/.shaper-local/
+/.shaper-tests/
+.env
+.env.*
+logs/
+*.log
+cache/
+.cache/
+node_modules/
+.venv/
+__pycache__/
+*.session
+*.session-journal
