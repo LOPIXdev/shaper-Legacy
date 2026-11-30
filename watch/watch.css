@@ -1,0 +1,93 @@
+:root {
+  color-scheme: dark;
+  font: 16px/1.4 system-ui, sans-serif;
+  color: #edf2ee;
+  background: #171b1a;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; padding: clamp(14px, 4vw, 42px); }
+main { max-width: 780px; margin-inline: auto; }
+h1, h2, p { margin: 0; }
+h1 { font-size: clamp(1.22rem, 4vw, 1.65rem); font-weight: 660; }
+h2 { font-size: 1rem; font-weight: 650; }
+.intro { margin-bottom: 24px; }
+.intro p, small { color: #bac4be; font-size: .83rem; }
+
+.layout { display: grid; grid-template-columns: minmax(0, 370px) minmax(0, 1fr); gap: clamp(20px, 5vw, 52px); }
+.watch {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  width: min(100%, 370px);
+  justify-self: center;
+  align-self: start;
+  border-radius: 50%;
+  border: 6px solid #3e4542;
+  background: #0c100e;
+  overflow: hidden;
+}
+.watch-face { width: 71%; display: grid; gap: 5px; }
+.watch-header { display: flex; align-items: center; justify-content: space-between; padding-inline: 12px; }
+.watch-header strong { letter-spacing: .09em; font-size: .84rem; }
+button, select, input { font: inherit; color: inherit; }
+button, select {
+  background: #29322e;
+  border: 1px solid #44534a;
+  border-radius: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+button:hover, select:hover { background: #36473d; }
+:focus-visible { outline: 2px solid #a8f5ca; outline-offset: 2px; }
+.mic { display: grid; place-items: center; width: 38px; height: 34px; padding: 0; border-radius: 50%; }
+.mic-icon { position: relative; display: block; width: 12px; height: 13px; border: 1px solid #a4ebbd; border-top: 0; border-radius: 0 0 8px 8px; }
+.mic-icon::before, .mic-icon::after { content: ""; position: absolute; left: 50%; transform: translateX(-50%); background: #a4ebbd; }
+.mic-icon::before { top: -2px; width: 6px; height: 11px; border-radius: 6px; }
+.mic-icon::after { bottom: -4px; width: 2px; height: 4px; }
+.commands { display: grid; grid-template-columns: .65fr 1fr 1.2fr; gap: 4px; }
+.commands button { min-width: 0; padding: 0 2px; height: 34px; font-size: .66rem; font-weight: 730; }
+.commands button:first-child { background: #502436; border-color: #83465d; color: #ffcade; }
+.commands button:first-child:hover { background: #673147; }
+.watch-status { min-height: 17px; color: #b9c5bd; font-size: .69rem; padding-left: 5px; }
+.watch-status::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: currentColor; vertical-align: 1px; }
+.watch-status[data-state="accepted"], .watch-status[data-state="pending"] { color: #f7ce94; }
+.watch-status[data-state="received"] { color: #9aebba; }
+.watch-status[data-state="failure"] { color: #ffb6a9; }
+.watch-card { min-width: 0; padding: 5px 8px; border-radius: 9px; background: #1e2823; }
+.watch-card header, .transcript-header { display: flex; justify-content: space-between; gap: 6px; }
+.watch-card header { color: #b2c9bb; font-size: .62rem; }
+.watch-card p {
+  height: 1.35em;
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: .72rem;
+  line-height: 1.3;
+}
+#watch-response { height: 3.9em; }
+
+.companion { min-width: 0; }
+.clock { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid #455249; }
+.clock small { display: block; }
+#retry { margin-bottom: 12px; }
+#transcript { list-style: none; padding: 0; margin: 8px 0 0; max-height: 355px; overflow: auto; }
+#transcript:empty::before { content: "Henüz komut yok."; color: #bac4be; font-size: .85rem; }
+#transcript li { padding: 9px 6px 11px 0; border-bottom: 1px solid #38453e; }
+.transcript-header { color: #b4c5bb; font-size: .74rem; }
+.transcript-command { margin: 3px 0; font-size: .86rem; font-weight: 650; overflow-wrap: anywhere; }
+.transcript-reply { color: #dce8df; font-size: .82rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+dialog { width: min(350px, calc(100% - 28px)); background: #1e2823; border: 1px solid #62796c; border-radius: 12px; padding: 16px; }
+dialog::backdrop { background: #000a; }
+dialog form { display: grid; gap: 10px; }
+dialog label { font-size: .88rem; }
+dialog input { width: 100%; padding: 7px 9px; background: #101813; border: 1px solid #637c6d; border-radius: 6px; }
+.dialog-actions { display: flex; justify-content: end; gap: 8px; }
+
+@media (max-width: 630px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .intro { margin-bottom: 18px; }
+  .companion { width: min(100%, 370px); justify-self: center; }
+}

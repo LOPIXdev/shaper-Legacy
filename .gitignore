@@ -1,5 +1,6 @@
 /.shaper-local/
 /.shaper-tests/
+/.shaper-watch/
 .env
 .env.*
 logs/

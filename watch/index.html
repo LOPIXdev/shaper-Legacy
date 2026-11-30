@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SHAPER | Saat simülatörü</title>
+  <link rel="stylesheet" href="/watch.css">
+  <script type="module" src="/watch.mjs"></script>
+</head>
+<body>
+  <main>
+    <header class="intro">
+      <h1>SHAPER saat simülatörü</h1>
+      <p>Saat, ses tanıma ve yerel aktarım simüle edilir. Yalnızca kurgusal veri kullan.</p>
+    </header>
+
+    <div class="layout">
+      <section class="watch" aria-label="Yuvarlak saat ekranı">
+        <div class="watch-face">
+          <header class="watch-header">
+            <strong>SHAPER</strong>
+            <button id="mic" class="mic" type="button" aria-label="Mikrofon simülasyonu" aria-haspopup="dialog">
+              <span class="mic-icon" aria-hidden="true"></span>
+            </button>
+          </header>
+          <div class="commands" aria-label="Hızlı komutlar">
+            <button type="button" data-command="S">S</button>
+            <button type="button" data-command="RAPOR">RAPOR</button>
+            <button type="button" data-command="D-RAPOR">D-RAPOR</button>
+          </div>
+          <p id="watch-status" class="watch-status" role="status" data-state="idle">Hazır</p>
+          <section class="watch-card" aria-label="Son gönderilen">
+            <header>Son gönderilen <time id="sent-at"></time></header>
+            <p id="last-sent" tabindex="0">—</p>
+          </section>
+          <section class="watch-card" aria-label="SHAPER yanıtı">
+            <header>SHAPER yanıtı <time id="received-at"></time></header>
+            <p id="watch-response" tabindex="0">—</p>
+          </section>
+        </div>
+      </section>
+
+      <section class="companion" aria-labelledby="transcript-title">
+        <div class="clock">
+          <label for="tracking-slot">Takip saati <small>30 Kasım 2026 · İstanbul</small></label>
+          <select id="tracking-slot">
+            <option>03:59</option>
+            <option>04:00</option>
+          </select>
+        </div>
+        <button type="button" id="retry" hidden>Aynı isteği yeniden gönder</button>
+        <h2 id="transcript-title">Yerel konuşma</h2>
+        <ol id="transcript" aria-labelledby="transcript-title"></ol>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="speech" aria-labelledby="speech-title">
+    <form id="speech-form">
+      <h2 id="speech-title">Ses tanıma simülasyonu</h2>
+      <label for="speech-text">Tanınmış metin</label>
+      <input id="speech-text" type="text" required maxlength="500" list="scripted-text" placeholder="kilo 75,4" autocomplete="off">
+      <datalist id="scripted-text">
+        <option value="kilo 75,4"></option>
+        <option value="100 g ornek corbasi yedim"></option>
+        <option value="2 adet deneme krakeri yedim"></option>
+        <option value="1 porsiyon ornek corbasi kac kalori?"></option>
+        <option value="SHAPER_GUNU_BITIR"></option>
+      </datalist>
+      <div class="dialog-actions">
+        <button type="button" id="cancel-speech">Vazgeç</button>
+        <button type="submit">Gönder</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
