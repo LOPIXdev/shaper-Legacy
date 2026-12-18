@@ -1,261 +1,133 @@
-# SHAPER V0.5
+<p align="center">
+  <!-- [GÖRSEL 1: AI üretimi MINDER karakter/logosunu buraya ekle] -->
+  <img src="https://github.com/user-attachments/assets/9dbce780-734a-42d5-be05-7e0196b2b145" alt="MINDER Avatar" width="130" />
+</p>
+# SHAPER — From a Wrist Tap to a Reliable Record
 
-**SHAPER**, OpenClaw ve VPS altyapısı üzerinde geliştirilen hafif, pratik ve kişisel bir takip agent’ıdır.  
-Telegram üzerinden sigara kullanımı, yemek/kalori girişi, kilo değişimi ve günlük durum raporlarını takip etmek için tasarlanmıştır.
+> **A wearable-first experiment in semantic input and deterministic tracking.**
 
-SHAPER’ın amacı genel amaçlı bir sohbet botu olmak değildir. Daha çok, günlük verileri düzenli şekilde kaydeden, doğal dili gerektiğinde anlayabilen ama kritik verileri kontrollü ve deterministik şekilde saklayan bir kişisel takip sistemidir. Bu yaklaşım sayesinde sistem hem daha güvenilir çalışır hem de zaman içinde güvenli şekilde geliştirilebilir.
+SHAPER started as a low-friction personal tracking assistant tested on a physical **Galaxy Watch 8**—designed so a single wrist tap or short Turkish voice note could log daily habits, meals, and weight without opening a form. Real device use quickly exposed a deeper systems problem: **a fast interface means little if the backend cannot reliably distinguish a sent command, a committed record, and a returned response.**
 
----
+What began as a prompt-driven OpenClaw agent evolved into a hybrid tracking engine (semantic input, deterministic state, explicit `04:00` day boundaries) and was later recovered as a self-contained **Node.js + SQLite journal** prototype with a browser-based round-watch simulator.
 
-## SHAPER Ne Yapar?
-
-SHAPER V0.5 dört temel alana odaklanır:
-
-- Sigara kullanımı takibi
-- Yemek ve kalori kaydı
-- Kilo takibi
-- Günlük ve detaylı raporlar
-
-Kullanıcı SHAPER ile Telegram üzerinden kısa komutlarla veya doğal dilde yazılmış mesajlarla etkileşime geçebilir. Örneğin sigara kullanımı tek harflik bir komutla kaydedilebilirken, yemek girişleri doğal cümlelerle yapılabilir.
-
-SHAPER gelen mesajı işler, canonical JSON verisini günceller ve kullanıcıya kısa, anlaşılır bir yanıt döner.
+<p align="center">
+  <img src="https://github.com/user-attachments/assets/1cb67e57-aa40-4e12-8e61-09469506b961" alt="Historical Wear OS prototype running on a physical Galaxy Watch 8" width="340" />
+</p>
+<p align="center"><em>April–May 2026: Early Wear OS prototype running on a physical Galaxy Watch 8, connected to the VPS relay.</em></p>
 
 ---
 
-## Projenin Temel Yaklaşımı
+## The Story: Why One Tap Needed a System Contract
 
-SHAPER’ın temel mimari prensibi şudur:
+### 1. Beyond the Screen: Physical Wear OS & Relay Reality (April–May 2026)
 
-> LLM anlar.  
-> Deterministik çekirdek yazar, sayar ve veriyi korur.
+I built an early Kotlin / Jetpack Compose Wear OS interface and deployed it to my Galaxy Watch 8 over wireless ADB. Instead of running an agent on the watch, the client sent quick commands (`S`, `RAPOR`, `D-RAPOR`, voice input) to a **Flask + Telethon** relay on a VPS, which forwarded them to Telegram and OpenClaw.
 
-İlk denemelerde sistem daha çok prompt-only davranışa dayanıyordu. Bu da basit işlemlerde bile kırılganlık oluşturabiliyordu. V0.5 ile birlikte SHAPER hibrit bir mimariye geçirildi:
+Real usage immediately broke naive assumptions:
+* **Timeout ≠ No Write:** A voice-transcribed meal reached Telegram and triggered an agent reply while the watch displayed an **HTTP 503** error.
+* **Reply ≠ Record:** In the early prompt-only version, the model could return a convincing confirmation while failing to write to `MEMORY.md`.
+* **Designing for a Small Screen:** I stripped out secondary habit shortcuts, prioritized the primary counter at the top, separated `LAST SENT MESSAGE` from `SHAPER RESPONSE`, and kept long detailed reports (`D-RAPOR`) off the wrist with a short handoff.
 
-- Tekrarlanan basit işlemler deterministik çalışır.
-- Yemek gibi doğal dil gerektiren girişler LLM desteğiyle anlaşılır.
-- Tüm takip verileri yapılandırılmış JSON/JSONL dosyalarında tutulur.
-- Raporlar eski sohbet hafızasından değil, canonical veriden üretilir.
+<p align="center">
+  <img src="https://github.com/user-attachments/assets/42ae95df-69d7-49d9-93cb-17c4ad14892c" alt="Wear OS main control screen" width="210" />
+  <img src="https://github.com/user-attachments/assets/6633cceb-2871-4336-ae7d-291a6bcd5ad4" alt="Wear OS syncing and response state" width="210" />
+  <img src="https://github.com/user-attachments/assets/fb02942e-2ef7-4b17-bb4c-e43c6c3688d5" alt="Wear OS daily summary response" width="210" />
+</p>
+<p align="center"><em>Historical Wear OS UI: quick-action hierarchy (left), explicit syncing state (center), and compact daily summary card (right).</em></p>
 
-Bu ayrım, SHAPER’a daha sağlam bir temel kazandırır: komutlar hızlı kalır, doğal dil esnekliği korunur ve veri yazımı kontrol altında tutulur.
+<p align="center">
+  <img src="https://github.com/user-attachments/assets/d422b360-0783-4249-bbc0-77812ccfa746" width="280" alt="Historical SHAPER Telegram output showing short (rapor) and detailed (Drapor) reports" />
+</p>
+<p align="center">
+  <sub><em>Historical Telegram output (May 2026) — short <code>rapor</code> summary and detailed <code>Drapor</code> breakdown routed off the small watch display.</em></sub>
+</p>
+
+### 2. Separating Understanding from Authority (V0.5–V0.6)
+
+After hitting a frustrating patch loop with prompt-only fixes, I stopped patching and rebuilt the core around an OpenClaw `before_dispatch` plugin with a clear rule: **the LLM interprets ambiguous language; deterministic code owns validation, math, and persistence.**
+
+* **Rejecting Both Extremes:** I moved exact commands (`S`, weight, reports) off the LLM entirely, but rejected forcing natural meal descriptions into a rigid command list.
+* **Generic Rules Over Food-Specific Patches:** When an implausible portion estimate appeared, I pushed back against hardcoding exceptions for a single food item and moved toward a data-driven reference table, arithmetic sanity checks, and strict **query vs. write separation** (asking *"how many calories?"* never logs a meal).
+* **Cutting Scope to Protect Reliability:** I built and tested an early nutrition RAG prototype (local `all-MiniLM-L6-v2` embeddings + ChromaDB + FastAPI), then deliberately removed it from the main flow because retrieval could not fix core record integrity.
+* **Domain Time & Close Boundaries:** I introduced a `04:00 Europe/Istanbul` tracking-day boundary, canonical JSON/JSONL records, and an explicit day-close command (`SHAPER_GUNU_BITIR`) with a derived bridge for the central coordinator. A 9 May live check showed that a fresh morning state alone did not prove the explicit close event and bridge had completed—reinforcing that snapshot, event, and downstream consumption are separate acceptance gates.
+
+### 3. Honest Recovery: Local Journal & Watch Simulator (Late 2026)
+
+When revisiting the archive months later, the V0.6 tracking core and relay source were intact, but a complete buildable native Android project was not. Rather than claiming a restored native release, I recovered the surviving domain logic as an offline **Node.js + SQLite journal** engine paired with a **browser-based round-watch simulator**.
 
 ---
 
-## Temel Özellikler
-
-### Sigara Takibi
-
-SHAPER, sigara kullanımını çok hızlı şekilde kaydetmek için deterministik komutlar destekler:
+## Architecture Comparison
 
 ```text
-s
-S
-sigara
+[Historical Wearable Track · April–May 2026]
+Galaxy Watch 8 (Wear OS) ──> Flask / Telethon VPS Relay ──> Telegram ──> OpenClaw (before_dispatch)
+                                                                            ├── Exact commands ──> Canonical JSON/JSONL
+                                                                            └── Meal text ──> Embedded LLM ──> Validator/Commit
+
+[Recovered Local Track · Late 2026]
+Turkish CLI / Round-Watch Browser Sim ──> Local Engine ──> SQLite Journal (serialized writes & dedupe)
+(controlled clock & synthetic fixtures)                     ├── Canonical JSON / JSONL
+                                                            ├── Daily Snapshots & Derived Bridge
+                                                            └── Request-Correlated Replies / Transcript
 ```
 
-Bu komutlar LLM çağrısı gerektirmez. Sistem günlük sigara sayısını artırır, olayı canonical log dosyasına yazar ve kullanıcıya mevcut sayı ile günlük limiti içeren kısa bir durum mesajı döner.
-
-Bu yapı sayesinde sigara takibi hızlı, ucuz ve güvenilir çalışır.
-
 ---
 
-### Yemek ve Kalori Kaydı
+## Try the Local Demonstrator
 
-Yemek kaydı kontrollü bir semantik parser ile yapılır.
+Requires a Node.js version supporting the built-in SQLite API (previously validated on **Node.js v26.13.1**). All demonstration records and food-reference values are **synthetic fixtures**.
 
-Kullanıcı şu tarz doğal cümleler yazabilir:
+### 1. Run the Automated Suite & Round-Watch Simulator
 
-```text
-1 adet tavuk dürüm yedim
-yaklaşık 170 gram tavuk yedim
-200 gram tavuk yedim
-öğlen tavuklu salata yedim
+From the recovered runtime directory (`portfolio-release`):
+
+```bash
+node --test local/engine.test.mjs watch/adapter.test.mjs
+node watch/adapter.mjs
 ```
 
-SHAPER, mesajın gerçekten bir yemek kaydı olup olmadığını, ne yenildiğini ve yaklaşık kaç kalori olduğunu anlamak için gömülü bir LLM çağrısı kullanır. Ancak LLM doğrudan dosya yazmaz ve veriyi değiştirmez.
+Open `http://127.0.0.1:4173/` in a local browser (loopback-only). To reset the synthetic workspace, stop the server and run:
 
-LLM yalnızca anlamlandırma yapar. Sonrasında SHAPER’ın deterministik çekirdeği sonucu doğrular, günlük JSON state dosyasını günceller ve yapılandırılmış event log’a kayıt ekler.
-
-Sistem ayrıca yemek kaydı ile yemek hakkında sorulan genel soruları ayırt edebilir. Örneğin:
-
-```text
-tavuk kaç kalori?
+```bash
+node watch/adapter.mjs --reset
+node watch/adapter.mjs
 ```
 
-bu mesaj otomatik öğün kaydı olarak değerlendirilmez; bilgi sorusu olarak ele alınır.
+*(Note: The simulator's microphone control accepts scripted text to demonstrate the original input affordance; it does not perform native speech recognition.)*
 
----
+### 2. Reproducible CLI Scenario (`04:00` Rollover, Dedupe & Query Separation)
 
-### Kilo Takibi
+```powershell
+node local/cli.mjs --reset
+$before = '2026-11-28T03:59:00+03:00'
+$after  = '2026-11-28T04:00:00+03:00'
 
-Kilo girişleri deterministik şekilde anlaşılır ve kaydedilir.
-
-Desteklenen örnek girişler:
-
-```text
-kilo 80.7
-kilom 80.7
-bugün 80,7 kiloyum
+node local/cli.mjs --at $before --id tap-1 'S'
+node local/cli.mjs --at $before --id tap-1 'S'
+node local/cli.mjs --at $before 'kilo 75,4'
+node local/cli.mjs --at $before 'kilo 75.2'
+node local/cli.mjs --at $before '100 g ornek corbasi yedim'
+node local/cli.mjs --at $before '2 adet deneme krakeri yedim'
+node local/cli.mjs --at $before '1 porsiyon ornek corbasi kac kalori?'
+node local/cli.mjs --at $before 'RAPOR'
+node local/cli.mjs --at $after 'SHAPER_GUNU_BITIR'
+node local/cli.mjs --at $after 'SHAPER_GUNU_BITIR'
+node local/cli.mjs --at $after 'D-RAPOR'
 ```
 
-SHAPER değeri kilo takip dosyasına yazar ve yapılandırılmış bir geçmiş tutar. Mevcut temiz başlangıç yapısında eski kilo verileri taşınmaz; sistem gerçek kullanım verisiyle sıfırdan beslenmeye hazırdır.
+**What this verifies:**
+* Replaying `--id tap-1` returns the existing result without creating a duplicate counter event.
+* `kilo 75.2` replaces `75,4` for the same tracking day (date-keyed upsert).
+* The two fixture meals total `160 kcal`; the nutrition question returns a `144 kcal` estimate **without** adding a meal.
+* Advancing across `04:00` and running `SHAPER_GUNU_BITIR` closes the previous tracking day and emits a derived bridge without duplicating on repeat close.
+
+*(Final recovery recorded **14 passing combined automated tests**—covering write interruption recovery, deduplication, query/write separation, rollover, repeat close, and delayed reply correlation—plus a 320 px browser walkthrough.)*
 
 ---
 
-### Raporlar
+## Scope, Limitations & My Role
 
-SHAPER hem kısa hem de detaylı rapor üretebilir.
-
-#### Kısa Rapor
-
-```text
-rapor
-```
-
-Kısa rapor, mevcut günü özetler:
-
-- Sigara sayısı
-- Kalori alımı
-- Öğün sayısı
-- Güncel duruma dair kısa yorum
-
-#### Detaylı Rapor
-
-```text
-drapor
-detaylı rapor
-detayli rapor
-```
-
-Detaylı rapor daha geniş bir özet sunmak için tasarlanmıştır. İçeriğinde şunlar yer alabilir:
-
-- Bugünün özeti
-- Dünün özeti
-- Bu hafta
-- Geçen hafta
-- Son dönem eğilimleri
-- Kilo durumu
-- Kısa ve pratik yorum
-
-Raporlar eski sohbet hafızasından değil, canonical JSON verilerinden üretilir.
-
----
-
-## Veri Modeli
-
-SHAPER canonical takip verilerini yapılandırılmış bir workspace data dizini altında tutar.
-
-Önemli veri dosyaları:
-
-```text
-profile.json
-today.json
-daily/YYYY-MM-DD.json
-events/YYYY-MM-DD.jsonl
-weight.json
-```
-
-Sistem bu dosyaları gerçek veri kaynağı olarak kabul eder.
-
-Sohbet hafızası veya `MEMORY.md`, takip verisi için canonical kaynak olarak kullanılmaz. Bu yaklaşım, bağlam karmaşasını azaltır ve sistemi yedekleme, sıfırlama ve inceleme açısından daha güvenli hale getirir.
-
----
-
-## Mimari Genel Bakış
-
-SHAPER, OpenClaw üzerinde çalışan bir agent olarak konumlanır ve `shaper-core` adlı local plugin’i kullanır.
-
-Bu plugin, Telegram mesajlarını normal agent akışına düşmeden önce yakalamak için `before_dispatch` hook’unu kullanır. Böylece kritik komutlar doğrudan SHAPER tarafından işlenebilir ve gereksiz LLM kullanımı azaltılır.
-
-Yüksek seviyeli akış:
-
-```text
-Telegram mesajı
-      ↓
-OpenClaw gateway
-      ↓
-shaper-core before_dispatch hook
-      ↓
-Deterministik komut işleme
-veya
-Kontrollü semantik yemek parse işlemi
-      ↓
-Canonical JSON / JSONL güncellemesi
-      ↓
-Telegram yanıtı
-```
-
-Bu yapı sistemi pratik tutar: hızlı komutlar hızlı kalır, doğal dil esnekliği korunur ve veri yazımı kontrollü şekilde yapılır.
-
----
-
-## WearOS Entegrasyonu
-
-SHAPER, hızlı kullanım için bir WearOS yardımcı akışı da içerir.
-
-Bu entegrasyon sayesinde kullanıcı, Telegram’ı manuel olarak açmadan bazı temel SHAPER işlemlerini akıllı saat üzerinden tetikleyebilir. Mevcut WearOS arayüzü şu özellikleri destekler:
-
-- Sigara kullanımı gönderimi
-- Kısa rapor isteği
-- Detaylı rapor isteği
-- Sesli komut girişi
-
-Uygulama içinde sade bir komut arayüzü bulunur. Kullanıcı hazır aksiyonları gönderebilir veya mikrofon aracılığıyla özel bir komut verebilir. Ayrıca gönderim ve işlem durumunu anlamayı kolaylaştıran bir aktiflik/sinyal göstergesi yer alır.
-
-Arayüzün alt kısmında iki pratik alan bulunur:
-
-- Gönderilen son mesaj
-- SHAPER’dan alınan yanıt
-
-Bu yapı, WearOS uygulamasını tam bir sohbet istemcisinden çok SHAPER için küçük ve hızlı bir uzaktan kumanda gibi konumlandırır.
-
-Teknik olarak WearOS uygulaması, HTTPS üzerinden VPS tarafındaki relay servisiyle haberleşir. Relay, saatten gelen komutu SHAPER/OpenClaw akışına iletir, uygun durumlarda agent yanıtını bekler ve en güncel cevabı tekrar saat arayüzüne döndürür.
-
-Böylece akıllı saatten verilen komut, VPS üzerinde çalışan agent işleme katmanına ve Telegram tabanlı takip sistemine bağlanmış olur.
-
-<img width="405" height="459" alt="image" src="https://github.com/user-attachments/assets/95ab7d53-5053-4ee3-b785-62753f7e6965" />
-<img width="421" height="404" alt="image" src="https://github.com/user-attachments/assets/57132e59-697c-4528-8efd-085d80580df4" />
-
-
----
-
-## Mevcut Sürüm: V0.5
-
-V0.5, SHAPER’ın ilk stabil çalışan sürümüdür.
-
-Bu sürümde tamamlananlar:
-
-- Deterministik sigara takibi
-- Deterministik kilo takibi
-- Semantik yemek ve kalori parse sistemi
-- Canonical JSON/JSONL veri saklama
-- Kısa ve detaylı raporlar
-- Sohbet hafızasına bağımlılığın azaltılması
-- Daha güvenilir yemek niyeti algılama
-- WearOS komut ve yanıt köprüsü
-- Gerçek takip verileri için temiz başlangıç reseti
-
-Sistem artık gerçek günlük verilerle kullanılmaya ve V1’e doğru adım adım geliştirilmeye hazırdır.
-
----
-
-## V1 Yol Haritası
-
-Planlanan geliştirmeler:
-
-- Öğün düzeltme ve silme komutları
-- Daha güçlü haftalık ve aylık trend raporları
-- Gerçek kullanım verisi biriktikçe daha isabetli kalori tahminleri
-- Akıllı saatten yakılan kalori verisi entegrasyonu
-- Ana kişisel AI agent’ına günlük özet gönderimi
-- Yemek ve sigara azaltma konusunda daha kişiselleştirilmiş öneriler
-- Daha güvenli bakım ve yedekleme akışları
-
-Öncelik, SHAPER’ı stabil tutarak pratik özellikleri kontrollü şekilde eklemektir.
-
----
-
-## Notlar
-
-SHAPER kişisel ve deneysel bir agent projesidir. Tıbbi cihaz değildir ve profesyonel sağlık tavsiyesi yerine geçmez.
-
-Bu proje; günlük farkındalık, öz takip ve yapılandırılmış kişisel veri kaydı için geliştirilmiş kontrollü bir kişisel yapay zeka akışıdır.
+* **Historical vs. current boundary:** The physical Galaxy Watch 8 prototype is historical evidence from April–May 2026; the full native Android source was not recovered. The current repository demonstrates the recovered tracking engine via CLI and a **browser-based watch simulator** (no live Telegram, no live LLM API, no automatic biometric sensors).
+* **Not a medical or nutritional product:** All calorie values are structural estimates using synthetic fixtures, intended solely to demonstrate software architecture and state integrity.
+* **AI-assisted engineering:** I defined the product and interaction goals, deployed and tested the historical Wear OS build on my watch, challenged unsuitable architectural patches, and directed the local recovery and acceptance with AI coding tools.
